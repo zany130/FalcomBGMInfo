@@ -1522,6 +1522,14 @@ void InitializeHooks() {
     DetectAndConfigure();
     LoadConfig();
 
+    // Diagnostic only: isolate concurrent graphics initialization in Sky 1st.
+    // This branch is not intended for upstream merging.
+    if (g_CurrentGame == GameID::SkyRemake) {
+        Log("Diagnostic: delaying graphics initialization for 8000 ms.");
+        Sleep(8000);
+        Log("Diagnostic: graphics initialization delay completed.");
+    }
+
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     CoInitializeScope coInitializeScope{SUCCEEDED(hr)};
     if (FAILED(hr)) {

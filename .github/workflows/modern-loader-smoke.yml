@@ -11,6 +11,7 @@ on:
     branches:
       - main
       - 'fix/modern-plugin-loader-lock'
+      - 'test/modern-plugin-init-delay'
     paths:
       - 'src/FalcomModernBGMInfo/**'
       - 'src/include/**'
