@@ -87,7 +87,15 @@ jobs:
             & ./stage/loader_smoke.exe (Resolve-Path "stage/$name").Path $mode
             if ($LASTEXITCODE -ne 0) { throw "Smoke test failed for $name" }
           }
+      - name: Smoke test real swap chain capture
+        shell: pwsh
+        run: |
+          foreach ($mode in @('combined', 'factory')) {
+            & ./smoke-build/Release/sky_capture_smoke.exe $mode
+            if ($LASTEXITCODE -ne 0) { throw "Swap chain capture failed for $mode (exit $LASTEXITCODE)" }
+          }
       - name: Upload test DLL
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: FalcomModernBGMInfo-${{ matrix.arch }}-loader-fix

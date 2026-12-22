@@ -34,6 +34,7 @@
 #include "bgm_path_utils.h"
 #include "owner_thread_subclass.h"
 #include "synchronized_snapshot.h"
+#include "sky_swapchain_capture.h"
 
 extern LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam); // I don't know why it doesn't compile without this even though imgui_impl_win32.h and .cpp are included.
 
@@ -1225,7 +1226,7 @@ bool RenderOverlayLocked(IDXGISwapChain* pSwapChain) {
     return saveConfigRequested;
 }
 
-HRESULT WINAPI My_Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags) {
+void RenderPresent(IDXGISwapChain* pSwapChain) {
     static std::atomic<int> frameCount = 0;
     const int currentFrame = frameCount.fetch_add(1) + 1;
     if (currentFrame <= 3) {
@@ -1266,6 +1267,10 @@ HRESULT WINAPI My_Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Fl
         SaveConfig();
     }
 
+}
+
+HRESULT WINAPI My_Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags) {
+    RenderPresent(pSwapChain);
     return g_pfnOriginalPresent(pSwapChain, SyncInterval, Flags);
 }
 
@@ -1520,6 +1525,12 @@ void InitializeHooks() {
     Log("Hook thread started.");
 
     DetectAndConfigure();
+    const bool useRealSwapChain = g_CurrentGame == GameID::SkyRemake;
+    if (useRealSwapChain) {
+        Log("Sky capture: installing real-swap-chain discovery (no temporary device).");
+        if (!sky_capture::install(RenderPresent, Log))
+            Log("Sky capture: no supported graphics imports found; overlay unavailable.");
+    }
     LoadConfig();
 
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -1532,17 +1543,20 @@ void InitializeHooks() {
 
     // Don't block for the game window here; renderer initialization gets it from the active swap chain.
     // Create a temporary window for vtable discovery
-    HWND hTempWnd = CreateWindowExA(0, "STATIC", "TempD3D11Window", 0, 0, 0, 1, 1, NULL, NULL, NULL, NULL);
-    if (!hTempWnd) {
-        Log("Failed to create temporary window for hook discovery");
-        FlushLog();
-        return;
+    HWND hTempWnd = nullptr;
+    if (!useRealSwapChain) {
+        hTempWnd = CreateWindowExA(0, "STATIC", "TempD3D11Window", 0, 0, 0, 1, 1, NULL, NULL, NULL, NULL);
+        if (!hTempWnd) {
+            Log("Failed to create temporary window for hook discovery");
+            FlushLog();
+            return;
+        }
     }
 
     MH_STATUS mhStatus = MH_Initialize();
     if (mhStatus != MH_OK && mhStatus != MH_ERROR_ALREADY_INITIALIZED) {
         Log("MH_Initialize failed with status: " + std::to_string(mhStatus));
-        DestroyWindow(hTempWnd);
+        if (hTempWnd) DestroyWindow(hTempWnd);
         FlushLog();
         return;
     }
@@ -1583,37 +1597,40 @@ void InitializeHooks() {
         }
     }
 
-    // Gamepad blocking removed as requested
-    DxgiHookAddresses hookAddresses = FindDxgiHookAddresses(hTempWnd);
-    DestroyWindow(hTempWnd);  // Done with temp window
+    if (!useRealSwapChain) {
+        // Gamepad blocking removed as requested
+        DxgiHookAddresses hookAddresses = FindDxgiHookAddresses(hTempWnd);
+        DestroyWindow(hTempWnd);  // Done with temp window
 
-    // Holding a view across frames is only safe when every resize entry point releases it first.
-    if (hookAddresses.resizeBuffers) {
-        const bool resizeHooked = HookResizeEntry(
-            hookAddresses.resizeBuffers, &My_ResizeBuffers, &g_pfnOriginalResizeBuffers, "ResizeBuffers");
-        const bool resize1Hooked = HookResizeEntry(
-            hookAddresses.resizeBuffers1, &My_ResizeBuffers1, &g_pfnOriginalResizeBuffers1, "ResizeBuffers1");
-        if (resizeHooked && resize1Hooked) {
-            g_canCacheRenderTarget = true;
-            Log(hookAddresses.resizeBuffers1
-                    ? "ResizeBuffers and ResizeBuffers1 hooks enabled; render-target caching active."
-                    : "ResizeBuffers hook enabled (no ResizeBuffers1 on this system); render-target caching active.");
-        } else {
-            Log("Using per-frame render targets.");
+        // Holding a view across frames is only safe when every resize entry point releases it first.
+        if (hookAddresses.resizeBuffers) {
+            const bool resizeHooked = HookResizeEntry(
+                hookAddresses.resizeBuffers, &My_ResizeBuffers, &g_pfnOriginalResizeBuffers, "ResizeBuffers");
+            const bool resize1Hooked = HookResizeEntry(
+                hookAddresses.resizeBuffers1, &My_ResizeBuffers1, &g_pfnOriginalResizeBuffers1, "ResizeBuffers1");
+            if (resizeHooked && resize1Hooked) {
+                g_canCacheRenderTarget = true;
+                Log(hookAddresses.resizeBuffers1
+                        ? "ResizeBuffers and ResizeBuffers1 hooks enabled; render-target caching active."
+                        : "ResizeBuffers hook enabled (no ResizeBuffers1 on this system); render-target caching active.");
+            } else {
+                Log("Using per-frame render targets.");
+            }
         }
-    }
 
-    if (hookAddresses.present) {
-        std::stringstream ss;
-        ss << "FindDxgiHookAddresses successful. Present found at: 0x" << std::hex << hookAddresses.present;
-        Log(ss.str());
-        if (MH_CreateHook(reinterpret_cast<LPVOID>(hookAddresses.present), &My_Present, reinterpret_cast<LPVOID*>(&g_pfnOriginalPresent)) != MH_OK) {
-            Log("MH_CreateHook for Present failed!");
+        if (hookAddresses.present) {
+            std::stringstream ss;
+            ss << "FindDxgiHookAddresses successful. Present found at: 0x" << std::hex << hookAddresses.present;
+            Log(ss.str());
+            if (MH_CreateHook(reinterpret_cast<LPVOID>(hookAddresses.present), &My_Present, reinterpret_cast<LPVOID*>(&g_pfnOriginalPresent)) != MH_OK) {
+                Log("MH_CreateHook for Present failed!");
+            } else {
+                Log("MH_CreateHook for Present successful.");
+            }
         } else {
-            Log("MH_CreateHook for Present successful.");
+            Log("FindDxgiHookAddresses FAILED to find Present!");
         }
-    } else {
-        Log("FindDxgiHookAddresses FAILED to find Present!");
+
     }
 
     if (MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
@@ -1623,6 +1640,10 @@ void InitializeHooks() {
         return;
     }
     Log("All hooks enabled.");
+    if (useRealSwapChain) {
+        sky_capture::ready.store(true);
+        Log("Sky capture: ready for game presents.");
+    }
 }
 
 // =============================================================
