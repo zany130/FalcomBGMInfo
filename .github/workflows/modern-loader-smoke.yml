@@ -11,6 +11,7 @@ on:
     branches:
       - main
       - 'fix/modern-plugin-loader-lock'
+      - 'test/toast-scaling-loader'
     paths:
       - 'src/FalcomModernBGMInfo/**'
       - 'src/include/**'
@@ -69,6 +70,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Test configure failed" }
           cmake --build smoke-build --config Release
           if ($LASTEXITCODE -ne 0) { throw "Test build failed" }
+      - name: Run toast scaling regression test
+        shell: pwsh
+        run: |
+          cmake -S tests/toast-scaling -B toast-build -A ${{ matrix.platform }}
+          if ($LASTEXITCODE -ne 0) { throw "Toast test configure failed" }
+          cmake --build toast-build --config Release
+          if ($LASTEXITCODE -ne 0) { throw "Toast test build failed" }
+          ctest --test-dir toast-build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "Toast scaling test failed" }
       - name: Stage isolated test files
         shell: pwsh
         run: |
@@ -90,7 +100,7 @@ jobs:
       - name: Upload test DLL
         uses: actions/upload-artifact@v4
         with:
-          name: FalcomModernBGMInfo-${{ matrix.arch }}-loader-fix
+          name: FalcomModernBGMInfo-${{ matrix.arch }}-scaling-test
           path: |
             build/Release/FalcomModernBGMInfo.dll
             stage/yaml-cpp.dll
